@@ -1,7 +1,14 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import {
+  getFirebaseAuth,
+  getFirebaseFirestore,
+  getFirebaseFunctions,
+  isAppCheckConfigured,
+  isFirebaseConfigured,
+} from './firebase'
 import './App.css'
 
-const properties = [
+const demoProperties = [
   {
     id: 1,
     title: 'Penthouse overlooking the Marina',
@@ -11,7 +18,7 @@ const properties = [
     baths: 5,
     area: '6,240 ft²',
     type: 'Penthouse',
-    image: 'https://images.unsplash.com/photo-1600607687939-ce8a6c25118c?auto=format&fit=crop&w=1200&q=85',
+    image: '/images/marina-penthouse.svg',
   },
   {
     id: 2,
@@ -22,7 +29,7 @@ const properties = [
     baths: 6,
     area: '8,500 ft²',
     type: 'Villa',
-    image: 'https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&fit=crop&w=1200&q=85',
+    image: '/images/palm-villa.svg',
   },
   {
     id: 3,
@@ -33,7 +40,7 @@ const properties = [
     baths: 3,
     area: '1,980 ft²',
     type: 'Apartment',
-    image: 'https://images.unsplash.com/photo-1600566753190-17f0baa2a6c3?auto=format&fit=crop&w=1200&q=85',
+    image: '/images/city-apartment.svg',
   },
 ]
 
@@ -61,15 +68,165 @@ function App() {
   const [chatOpen, setChatOpen] = useState(false)
   const [selectedProperty, setSelectedProperty] = useState(null)
   const [tourSent, setTourSent] = useState(false)
+  const [firebaseUser, setFirebaseUser] = useState(null)
+  const [firebaseAuth, setFirebaseAuth] = useState(null)
+  const [liveProperties, setLiveProperties] = useState([])
+  const [listingOpen, setListingOpen] = useState(false)
+  const [listingTitle, setListingTitle] = useState('')
+  const [listingLocation, setListingLocation] = useState('')
+  const [askingPrice, setAskingPrice] = useState('')
+  const [currency, setCurrency] = useState('gbp')
+  const [checkoutBusy, setCheckoutBusy] = useState(false)
+  const [notice, setNotice] = useState(() => {
+    const paymentStatus = new URLSearchParams(window.location.search).get('payment')
+    if (paymentStatus === 'success') return 'Payment received. Your listing will appear after Stripe confirms the payment.'
+    if (paymentStatus === 'cancelled') return 'Checkout was cancelled. Your listing was not published.'
+    return ''
+  })
   const [messages, setMessages] = useState([
     { role: 'assistant', text: 'Tell me what you are looking for: location, budget, and lifestyle.' },
   ])
   const [chatInput, setChatInput] = useState('')
 
-  const filtered = useMemo(() => properties.filter((property) => {
+  useEffect(() => {
+    let disposed = false
+    let unsubscribe
+    getFirebaseAuth()
+      .then((client) => {
+        if (!client || disposed) return
+        setFirebaseAuth(client)
+        unsubscribe = client.onAuthStateChanged(client.auth, setFirebaseUser)
+      })
+      .catch((error) => {
+        console.error('Could not initialize Firebase Authentication', error)
+        setNotice('Sign-in is temporarily unavailable.')
+      })
+    return () => {
+      disposed = true
+      unsubscribe?.()
+    }
+  }, [])
+
+  useEffect(() => {
+    let disposed = false
+    let unsubscribe
+    const loadListings = () => {
+      getFirebaseFirestore()
+        .then((client) => {
+          if (!client || disposed) return
+          const listings = client.query(
+            client.collection(client.db, 'properties'),
+            client.where('status', '==', 'published'),
+          )
+          unsubscribe = client.onSnapshot(
+            listings,
+            (snapshot) => setLiveProperties(snapshot.docs.map((document) => {
+              const data = document.data()
+              const featuredUntil = data.featuredUntil?.toDate?.()
+              const currentlyFeatured = data.isFeatured && featuredUntil > new Date()
+              return {
+                id: document.id,
+                image: '/images/marina-penthouse.svg',
+                beds: '—',
+                baths: '—',
+                area: 'Contact agent',
+                ...data,
+                type: currentlyFeatured ? 'Featured' : 'Property',
+                price: `${data.price} ${data.currency?.toUpperCase() ?? ''}`.trim(),
+              }
+            })),
+            (error) => {
+              console.error('Could not load published property listings', error)
+              setNotice('Property listings could not be loaded. Please refresh and try again.')
+            },
+          )
+        })
+        .catch((error) => {
+          console.error('Could not initialize property listings', error)
+          setNotice('Property listings could not be loaded. Please refresh and try again.')
+        })
+    }
+    let idleHandle
+    let timeoutHandle
+    if ('requestIdleCallback' in window) {
+      idleHandle = window.requestIdleCallback(loadListings, { timeout: 2500 })
+    } else {
+      timeoutHandle = window.setTimeout(loadListings, 1200)
+    }
+    return () => {
+      disposed = true
+      if (idleHandle !== undefined) window.cancelIdleCallback(idleHandle)
+      if (timeoutHandle !== undefined) window.clearTimeout(timeoutHandle)
+      unsubscribe?.()
+    }
+  }, [])
+
+  const filtered = useMemo(() => [...liveProperties, ...demoProperties].filter((property) => {
     const matchesType = type === 'All' || property.type === type
     return matchesType && `${property.title} ${property.location}`.toLowerCase().includes(query.toLowerCase())
-  }), [query, type])
+  }), [liveProperties, query, type])
+
+  const handleSignIn = async () => {
+    try {
+      const client = await getFirebaseAuth()
+      if (!client) {
+        setNotice('Connect Firebase Auth and configure its Google sign-in provider to continue.')
+        return
+      }
+      await client.signInWithPopup(client.auth, new client.GoogleAuthProvider())
+      setNotice('')
+    } catch (error) {
+      console.error('Google sign-in failed', error)
+      setNotice('Sign-in failed. Check that Google sign-in is enabled in Firebase Authentication.')
+    }
+  }
+
+  const handleSignOut = async () => {
+    try {
+      await firebaseAuth.signOut(firebaseAuth.auth)
+      setNotice('')
+    } catch (error) {
+      console.error('Sign-out failed', error)
+      setNotice('Sign-out failed. Please try again.')
+    }
+  }
+
+  const startFeaturedListingCheckout = async (event) => {
+    event.preventDefault()
+    if (!firebaseUser) {
+      setNotice('Sign in before listing a property.')
+      return
+    }
+    if (!isAppCheckConfigured) {
+      setNotice('Firebase and App Check must be configured before payments can be enabled.')
+      return
+    }
+
+    setCheckoutBusy(true)
+    setNotice('')
+    try {
+      const client = await getFirebaseFunctions()
+      if (!client) throw new Error('Firebase Functions is not configured.')
+      const createCheckout = client.httpsCallable(client.functions, 'createFeaturedListingCheckout')
+      const result = await createCheckout({
+        title: listingTitle,
+        location: listingLocation,
+        askingPrice,
+        currency,
+      })
+      const checkoutUrl = new URL(result.data.checkoutUrl)
+      if (checkoutUrl.origin !== 'https://checkout.stripe.com') {
+        throw new Error('Unexpected checkout destination.')
+      }
+      window.location.assign(checkoutUrl.href)
+    } catch (error) {
+      console.error('Could not start featured listing checkout', error)
+      setNotice(error.code === 'functions/failed-precondition'
+        ? 'Payments are not configured yet. Ask the administrator to finish the Firebase and Stripe setup.'
+        : 'Secure checkout could not be started. Please try again.')
+      setCheckoutBusy(false)
+    }
+  }
 
   const sendMessage = (event) => {
     event.preventDefault()
@@ -98,8 +255,10 @@ function App() {
             <Icon name="heart" />
             {favorites.length > 0 && <b>{favorites.length}</b>}
           </button>
-          <button className="sign-in">Sign in</button>
-          <button className="list-property">List property</button>
+          <button className="sign-in" onClick={() => firebaseUser ? handleSignOut() : handleSignIn()}>
+            {firebaseUser ? 'Sign out' : 'Sign in'}
+          </button>
+          <button className="list-property" onClick={() => setListingOpen(true)}>List property</button>
         </div>
       </nav>
 
@@ -118,6 +277,7 @@ function App() {
       </header>
 
       <section className="properties">
+        {notice && <p className="notice" role="status">{notice}</p>}
         <div className="section-heading">
           <div>
             <p className="eyebrow dark">HANDPICKED FOR YOU</p>
@@ -208,6 +368,55 @@ function App() {
                 <button className="tour-button" onClick={() => setTourSent(true)}>Request a viewing</button>
               )}
             </div>
+          </section>
+        </div>
+      )}
+
+      {listingOpen && (
+        <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
+          if (event.target === event.currentTarget && !checkoutBusy) setListingOpen(false)
+        }}>
+          <section className="listing-modal" role="dialog" aria-modal="true" aria-label="Create a featured property listing">
+            <button className="modal-close" onClick={() => setListingOpen(false)} aria-label="Close listing form" disabled={checkoutBusy}>×</button>
+            <div className="listing-form-heading">
+              <p className="eyebrow dark">REACH MORE BUYERS</p>
+              <h2>Feature your property</h2>
+              <p>Pay £19 or €19 once. Your listing is featured for 30 days after payment confirmation.</p>
+            </div>
+            {firebaseUser ? (
+              <form className="listing-form" onSubmit={startFeaturedListingCheckout}>
+                <label>
+                  Property title
+                  <input required minLength="5" maxLength="100" value={listingTitle} onChange={(event) => setListingTitle(event.target.value)} placeholder="e.g. Bright apartment near the river" />
+                </label>
+                <label>
+                  City and location
+                  <input required minLength="3" maxLength="120" value={listingLocation} onChange={(event) => setListingLocation(event.target.value)} placeholder="e.g. Manchester, United Kingdom" />
+                </label>
+                <div className="price-inputs">
+                  <label>
+                    Asking price
+                    <input required maxLength="40" value={askingPrice} onChange={(event) => setAskingPrice(event.target.value)} placeholder="e.g. 325,000" />
+                  </label>
+                  <label>
+                    Currency
+                    <select value={currency} onChange={(event) => setCurrency(event.target.value)}>
+                      <option value="gbp">GBP (£)</option>
+                      <option value="eur">EUR (€)</option>
+                    </select>
+                  </label>
+                </div>
+                <button className="tour-button" type="submit" disabled={checkoutBusy}>
+                  {checkoutBusy ? 'Opening secure checkout…' : `Pay ${currency === 'gbp' ? '£19' : '€19'} and feature for 30 days`}
+                </button>
+                <small>Secure payment by Stripe. Card details are entered on Stripe, never on this site. Tax is calculated at checkout.</small>
+              </form>
+            ) : (
+              <div className="sign-in-prompt">
+                <p>{isFirebaseConfigured ? 'Sign in with Google to create and manage your property listing.' : 'Firebase must be configured before you can publish a listing.'}</p>
+                <button className="tour-button" onClick={handleSignIn} disabled={!isFirebaseConfigured}>Sign in with Google</button>
+              </div>
+            )}
           </section>
         </div>
       )}
