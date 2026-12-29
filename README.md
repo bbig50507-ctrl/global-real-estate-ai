@@ -23,3 +23,8 @@ npm run dev
 npm run build
 npm run preview
 ```
+
+## Firebase configuration
+
+Copy `.env.example` to `.env.local` and add the project values from Firebase Console.
+The demo remains usable without Firebase configuration.

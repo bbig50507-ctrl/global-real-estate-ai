@@ -59,6 +59,8 @@ function App() {
   const [type, setType] = useState('All')
   const [favorites, setFavorites] = useState([])
   const [chatOpen, setChatOpen] = useState(false)
+  const [selectedProperty, setSelectedProperty] = useState(null)
+  const [tourSent, setTourSent] = useState(false)
   const [messages, setMessages] = useState([
     { role: 'assistant', text: 'Tell me what you are looking for: location, budget, and lifestyle.' },
   ])
@@ -131,12 +133,15 @@ function App() {
         {filtered.length > 0 ? (
           <div className="property-grid">
             {filtered.map((property) => (
-              <article className="property-card" key={property.id}>
+              <article className="property-card" key={property.id} onClick={() => { setSelectedProperty(property); setTourSent(false) }}>
                 <div className="card-image">
                   <img src={property.image} alt={property.title} />
                   <button
                     className={`heart ${favorites.includes(property.id) ? 'saved' : ''}`}
-                    onClick={() => setFavorites((current) => current.includes(property.id) ? current.filter((id) => id !== property.id) : [...current, property.id])}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      setFavorites((current) => current.includes(property.id) ? current.filter((id) => id !== property.id) : [...current, property.id])
+                    }}
                     aria-label="Toggle favorite"
                   >
                     <Icon name="heart" size={18} />
@@ -179,6 +184,32 @@ function App() {
             <button type="submit">Send</button>
           </form>
         </aside>
+      )}
+
+      {selectedProperty && (
+        <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setSelectedProperty(null)
+        }}>
+          <section className="property-modal" role="dialog" aria-modal="true" aria-label={selectedProperty.title}>
+            <button className="modal-close" onClick={() => setSelectedProperty(null)} aria-label="Close property details">×</button>
+            <img src={selectedProperty.image} alt={selectedProperty.title} />
+            <div className="modal-content">
+              <p className="location"><Icon name="pin" size={15} /> {selectedProperty.location}</p>
+              <h2>{selectedProperty.title}</h2>
+              <div className="modal-meta">
+                <strong>{selectedProperty.price}</strong>
+                <span>{selectedProperty.beds} beds</span>
+                <span>{selectedProperty.baths} baths</span>
+                <span>{selectedProperty.area}</span>
+              </div>
+              {tourSent ? (
+                <div className="tour-confirmation">Viewing request received. An advisor will contact you shortly.</div>
+              ) : (
+                <button className="tour-button" onClick={() => setTourSent(true)}>Request a viewing</button>
+              )}
+            </div>
+          </section>
+        </div>
       )}
     </main>
   )
