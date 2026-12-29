@@ -161,10 +161,11 @@ function App() {
     }
   }, [])
 
-  const filtered = useMemo(() => [...liveProperties, ...demoProperties].filter((property) => {
+  const visibleProperties = isFirebaseConfigured ? liveProperties : demoProperties
+  const filtered = useMemo(() => visibleProperties.filter((property) => {
     const matchesType = type === 'All' || property.type === type
     return matchesType && `${property.title} ${property.location}`.toLowerCase().includes(query.toLowerCase())
-  }), [liveProperties, query, type])
+  }), [visibleProperties, query, type])
 
   const handleSignIn = async () => {
     try {
